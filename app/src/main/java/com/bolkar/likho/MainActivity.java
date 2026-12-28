@@ -8,6 +8,7 @@ import android.os.*;
 import android.speech.*;
 import android.view.WindowManager;
 import android.widget.*;
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
 import org.json.JSONObject;
 import java.io.OutputStream;
 import java.net.*;
@@ -54,6 +55,21 @@ public class MainActivity extends Activity implements RecognitionListener {
         Button clear = button("साफ़ करें");
         clear.setOnClickListener(v -> text.setText(""));
 
+        Button scan = button("QR स्कैन करें");
+        scan.setOnClickListener(v -> GmsBarcodeScanning.getClient(this).startScan()
+            .addOnSuccessListener(code -> {
+                String url = code.getRawValue();
+                if (url == null || !url.startsWith("http://")) {
+                    status.setText("यह PC वाला QR नहीं है");
+                    return;
+                }
+                link.setText(url);
+                getPreferences(0).edit().putString("link", url).apply();
+                status.setText("PC से जुड़ने का लिंक सेव हो गया");
+            })
+            .addOnFailureListener(e -> status.setText("स्कैनर नहीं खुला। इंटरनेट चालू करके दोबारा दबाइए।")));
+
+        root.addView(scan);
         root.addView(link);
         root.addView(status);
         root.addView(text, new LinearLayout.LayoutParams(-1, 0, 1));
