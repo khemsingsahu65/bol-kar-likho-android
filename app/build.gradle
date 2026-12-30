@@ -1,4 +1,7 @@
 plugins { id "com.android.application" version "8.5.2" }
+
+def generated = "$buildDir/model-assets"
+
 android {
     namespace "com.bolkar.likho"
     compileSdk 34
@@ -6,10 +9,31 @@ android {
         applicationId "com.bolkar.likho"
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "2.0"
     }
+    sourceSets { main { assets.srcDirs += generated } }
 }
+
 dependencies {
     implementation "com.google.android.gms:play-services-code-scanner:16.1.0"
+    implementation "net.java.dev.jna:jna:5.13.0@aar"
+    implementation("com.alphacephei:vosk-android:0.3.47") { transitive = false }
 }
+
+tasks.register("hindiModel") {
+    doLast {
+        def zip = file("$buildDir/model.zip")
+        zip.parentFile.mkdirs()
+        new URL("https://alphacephei.com/vosk/models/vosk-model-small-hi-0.22.zip")
+            .withInputStream { input -> zip.withOutputStream { it << input } }
+        copy {
+            from zipTree(zip)
+            into "$generated/model-hi"
+            eachFile { relativePath = new RelativePath(true, relativePath.segments.drop(1) as String[]) }
+            includeEmptyDirs = false
+        }
+        file("$generated/model-hi/uuid").text = "hi-0.22"
+    }
+}
+preBuild.dependsOn "hindiModel"

@@ -5,7 +5,11 @@ import android.app.Activity;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.os.*;
-import android.speech.*;
+import org.vosk.Model;
+import org.vosk.Recognizer;
+import org.vosk.android.RecognitionListener;
+import org.vosk.android.SpeechService;
+import org.vosk.android.StorageService;
 import android.view.WindowManager;
 import android.widget.*;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
@@ -19,8 +23,9 @@ import java.util.concurrent.*;
 public class MainActivity extends Activity implements RecognitionListener {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newSingleThreadExecutor();
-    private final Runnable listen = this::listen;
-    private SpeechRecognizer recognizer;
+    private Model model;
+    private Recognizer recognizer;
+    private SpeechService service;
     private EditText link, text;
     private TextView status;
     private Button mic;
@@ -77,6 +82,12 @@ public class MainActivity extends Activity implements RecognitionListener {
         root.addView(copy);
         root.addView(clear);
         setContentView(root);
+
+        mic.setEnabled(false);
+        status.setText("हिंदी मॉडल तैयार हो रहा है, थोड़ा रुकिए…");
+        StorageService.unpack(this, "model-hi", "model",
+            m -> { model = m; mic.setEnabled(true); status.setText("तैयार है"); },
+            e -> status.setText("मॉडल नहीं खुला: " + e.getMessage()));
     }
 
     private Button button(String label) {
@@ -91,15 +102,19 @@ public class MainActivity extends Activity implements RecognitionListener {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            status.setText("फ़ोन में आवाज़ पहचानने की सेवा नहीं मिली। Google ऐप चालू कीजिए।");
-            return;
-        }
         getPreferences(0).edit().putString("link", link.getText().toString().trim()).apply();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         running = true;
-        mic.setText("■ रोकें");
-        listen();
+        try {
+            recognizer = new Recognizer(model, 16000f);
+            service = new SpeechService(recognizer, 16000f);
+            service.startListening(this);
+            mic.setText("■ रोकें");
+            status.setText("बोलिए…");
+        } catch (Exception e) {
+            stop();
+            status.setText("माइक चालू नहीं हुआ: " + e.getMessage());
+        }
     }
 
     @Override
@@ -107,46 +122,41 @@ public class MainActivity extends Activity implements RecognitionListener {
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) start();
     }
 
-    private void listen() {
-        if (!running) return;
-        if (recognizer != null) recognizer.destroy();
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-        recognizer.setRecognitionListener(this);
-        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN");
-        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-        recognizer.startListening(i);
-    }
-
-    private void again(int delay) {
-        handler.removeCallbacks(listen);
-        if (running) handler.postDelayed(listen, delay);
-    }
-
     private void stop() {
         running = false;
-        handler.removeCallbacks(listen);
-        if (recognizer != null) { recognizer.destroy(); recognizer = null; }
+        if (service != null) { service.stop(); service.shutdown(); service = null; }
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         mic.setText("🎤 बोलना शुरू करें");
         status.setText("बंद है");
     }
 
-    private static String first(Bundle b) {
-        ArrayList<String> list = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        return list == null || list.isEmpty() ? "" : list.get(0);
+    private static String read(String json, String key) {
+        try {
+            return new JSONObject(json).optString(key);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
-    @Override
-    public void onResults(Bundle results) {
-        String said = first(results);
+    private void add(String json) {
+        String said = read(json, "text");
         if (!said.isEmpty()) {
             text.append(said + " ");
             send(said);
         }
-        again(100);
     }
+
+    @Override public void onResult(String json) { add(json); }
+    @Override public void onFinalResult(String json) { add(json); }
+    @Override public void onPartialResult(String json) {
+        String said = read(json, "partial");
+        if (!said.isEmpty()) status.setText("सुन रहा हूँ: " + said);
+    }
+    @Override public void onError(Exception e) {
+        stop();
+        status.setText("रुक गया: " + e.getMessage());
+    }
+    @Override public void onTimeout() {}
 
     private void send(String said) {
         String url = link.getText().toString().trim();
@@ -169,25 +179,6 @@ public class MainActivity extends Activity implements RecognitionListener {
             handler.post(() -> status.setText(shown));
         });
     }
-
-    @Override public void onPartialResults(Bundle b) { status.setText("सुन रहा हूँ: " + first(b)); }
-    @Override public void onReadyForSpeech(Bundle b) { status.setText("बोलिए…"); }
-    @Override
-    public void onError(int error) {
-        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-            stop();
-            status.setText("माइक की अनुमति दीजिए");
-            return;
-        }
-        if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-            status.setText("दोबारा जोड़ रहा हूँ (error " + error + ")");
-        again(500);
-    }
-    @Override public void onBeginningOfSpeech() {}
-    @Override public void onRmsChanged(float v) {}
-    @Override public void onBufferReceived(byte[] b) {}
-    @Override public void onEndOfSpeech() {}
-    @Override public void onEvent(int type, Bundle b) {}
 
     @Override
     protected void onStop() {
